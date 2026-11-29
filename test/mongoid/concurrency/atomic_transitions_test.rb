@@ -108,6 +108,10 @@ class AtomicTransitionsTest < ActiveSupport::TestCase
     GenevaDrive::MongoidWorkflow.where(hero_id: hero.id).count
   end
 
+  def total_step_execution_count
+    GenevaDrive::MongoidStepExecution.count
+  end
+
   # The document lock bumps lock_version on every locked write; a rollback
   # must discard even that bookkeeping write.
   def extra_rollback_state(workflow)

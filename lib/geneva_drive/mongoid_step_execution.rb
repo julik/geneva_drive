@@ -79,6 +79,10 @@ class GenevaDrive::MongoidStepExecution
   index({workflow_id: 1, created_at: 1})
   index({state: 1})
   index({state: 1, scheduled_for: 1})
+  # Backs the waiting / waiting-overdue gauges: countable and groupable by
+  # (state, waiting_since) without scanning, so the housekeeping job never has
+  # to pluck every parked execution into Ruby.
+  index({state: 1, waiting_since: 1})
   index({scheduled_for: 1})
   index({finished_at: 1})
   index({continues_from_id: 1})
@@ -218,16 +222,32 @@ class GenevaDrive::MongoidStepExecution
     end
 
     # Counts the step executions in the scope per workflow type, for the
-    # housekeeping gauges. No joins in MongoDB: resolve the workflow types
-    # with a second query.
+    # housekeeping (waiting / waiting-overdue) gauges.
     #
-    # @param scope [Mongoid::Criteria]
-    # @return [Hash{String => Integer}]
+    # Resolves the workflow types server-side with a `$lookup`-backed
+    # aggregation instead of plucking every matching execution's workflow_id
+    # into Ruby and running a second query. The leading `$match` rides the
+    # scope's selector - `{state}` for the waiting gauge, `{state,
+    # waiting_since}` for the overdue one - both index-backed, so nothing is
+    # ever materialized in Ruby and the join hits only the matched set.
+    #
+    # @param scope [Mongoid::Criteria] a step execution criteria (e.g.
+    #   +waiting+ or +waiting_overdue+)
+    # @return [Hash{String => Integer}] workflow type to count
     def counts_by_workflow_type(scope)
-      workflow_ids = scope.pluck(:workflow_id)
-      types_by_id = GenevaDrive::MongoidWorkflow.where(:_id.in => workflow_ids.uniq)
-        .pluck(:_id, :_type).to_h
-      workflow_ids.map { |id| types_by_id[id] }.tally
+      collection.aggregate([
+        {"$match" => scope.selector},
+        {"$lookup" => {
+          "from" => GenevaDrive::MongoidWorkflow.collection.name,
+          "localField" => "workflow_id",
+          "foreignField" => "_id",
+          "as" => "_workflow"
+        }},
+        {"$unwind" => "$_workflow"},
+        {"$group" => {"_id" => "$_workflow._type", "count" => {"$sum" => 1}}}
+      ]).each_with_object({}) do |doc, acc|
+        acc[doc["_id"]] = doc["count"]
+      end
     end
 
     # The serialized cursor is stored natively - MongoDB holds the structure

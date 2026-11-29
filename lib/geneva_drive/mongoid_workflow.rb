@@ -43,6 +43,12 @@ class GenevaDrive::MongoidWorkflow
   # partial unique index - the MongoDB equivalent of the SQL partial index on
   # (type, hero_type, hero_id) WHERE state NOT IN (finished, canceled).
   field :ongoing_key, type: String
+  # Derived prune key: equals transitioned_at while the workflow is terminal
+  # (finished or canceled), nil otherwise. Backed by a `$type: "date"` partial
+  # index that holds ONLY terminal workflows, so the housekeeping sweep is a
+  # bounded range query (prunable_after < cutoff) instead of a collection scan
+  # with an in-memory state filter. Maintained alongside ongoing_key.
+  field :prunable_after, type: Time
 
   include GenevaDrive::MongoidMetadataAccessor
 
@@ -71,6 +77,11 @@ class GenevaDrive::MongoidWorkflow
   # *does* exist in MongoDB, so an `$exists` partial index would make null
   # keys collide. Typed on string, both absent and null keys stay unindexed.
   index({ongoing_key: 1}, {unique: true, partial_filter_expression: {ongoing_key: {"$type" => "string"}}})
+  # Terminal-only index for the housekeeping sweep. The `$type: "date"` partial
+  # filter (like ongoing_key's `$type: "string"`) keeps absent and null values
+  # out, so this index contains only finished/canceled workflows and is
+  # range-queryable by cutoff.
+  index({prunable_after: 1}, {partial_filter_expression: {prunable_after: {"$type" => "date"}}})
 
   include GenevaDrive::WorkflowDsl
   include GenevaDrive::WorkflowBehavior
@@ -81,6 +92,7 @@ class GenevaDrive::MongoidWorkflow
 
   # Callbacks
   before_save :maintain_ongoing_key
+  before_save :maintain_prunable_after
 
   class << self
     # The step execution model this backend persists to. Shared code routes
@@ -125,12 +137,32 @@ class GenevaDrive::MongoidWorkflow
       true
     end
 
+    # The non-terminal workflow states the housekeeping gauges report on.
+    # Terminal states (finished, canceled) are deliberately excluded: they
+    # dominate document volume and their counts are not operationally
+    # actionable, and counting them per run would mean a full-collection scan.
+    HOUSEKEEPING_GAUGE_STATES = %w[ready performing paused].freeze
+
     # Workflow counts grouped by (state, workflow type), for the housekeeping
-    # gauges.
+    # gauges - over the bounded non-terminal states only.
+    #
+    # The leading `$match` on the indexed `state` field means the pipeline only
+    # ever touches the ready/performing/paused documents (the live working
+    # set), never the finished/canceled history. At millions of terminal rows
+    # this is the difference between an index-bounded scan and a full
+    # collection scan every run. The `$group` by (state, type) then preserves
+    # the per-class gauge tags over that small set.
+    #
+    # Consequence: the `paused_ratio` denominator the housekeeping job derives
+    # from these counts is the per-class *ongoing* population, not the all-time
+    # population. A per-class all-time total cannot be had without scanning
+    # terminal rows; `estimatedDocumentCount` is O(1) but collection-wide, not
+    # per type. See the report for the tradeoff.
     #
     # @return [Hash{Array(String, String) => Integer}]
     def housekeeping_state_type_counts
       collection.aggregate([
+        {"$match" => {"state" => {"$in" => HOUSEKEEPING_GAUGE_STATES}}},
         {"$group" => {"_id" => {"state" => "$state", "type" => "$_type"}, "count" => {"$sum" => 1}}}
       ]).each_with_object({}) do |doc, acc|
         acc[[doc["_id"]["state"], doc["_id"]["type"]]] = doc["count"]
@@ -150,7 +182,11 @@ class GenevaDrive::MongoidWorkflow
       totals = {workflows: 0, step_executions: 0, signals: 0}
 
       loop do
-        workflow_ids = where(:state.in => %w[finished canceled], :transitioned_at.lt => cutoff_time)
+        # prunable_after holds transitioned_at only for terminal workflows and
+        # is backed by a partial `$type: "date"` index, so this is a bounded
+        # range scan of terminal rows - no full-collection scan with an
+        # in-memory state filter.
+        workflow_ids = where(:prunable_after.lt => cutoff_time)
           .limit(batch_size)
           .pluck(:_id)
         break if workflow_ids.empty?
@@ -204,6 +240,31 @@ class GenevaDrive::MongoidWorkflow
   # @return [Object] the block's return value
   def with_lock(&block)
     GenevaDrive::DocumentLock.with_workflow_lock(self, &block)
+  end
+
+  # Inserts a new workflow document atomically with its first step.
+  #
+  # Mongoid runs the `after_create` chain (schedule_first_step!, which inserts
+  # the first step execution and sets next_step_name) inside `#insert`, so
+  # wrapping the insert in one document-lock transaction commits the workflow
+  # row and its first execution together. Without this, the insert committed
+  # on its own and the first-step execution landed in a separate transaction:
+  # a crash in between would leave a `ready` workflow holding its ongoing_key
+  # with no execution and no job, and the unique ongoing index would then
+  # reject every retry for that hero forever.
+  #
+  # ActiveRecord needs none of this - `create!` already wraps the insert and
+  # its after_create callbacks in one SQL transaction - so this lives only on
+  # the Mongoid backend.
+  #
+  # @return [self]
+  # @api private
+  def insert(...)
+    # Already inside a lock transaction for this id (a nested create, say):
+    # the ambient transaction already covers the insert.
+    return super if GenevaDrive::DocumentLock.lock_held?(id)
+
+    GenevaDrive::DocumentLock.with_new_workflow_lock(self) { super }
   end
 
   # The stored workflow type name - what ActiveRecord kept in the `type`
@@ -271,6 +332,19 @@ class GenevaDrive::MongoidWorkflow
     self.ongoing_key = if !allow_multiple && ongoing?
       [sti_type_name, hero_type, hero_id].join("|")
     end
+  end
+
+  # Maintains the derived prunable_after field on every save: set to
+  # transitioned_at while the workflow is terminal, nil otherwise. nil stays
+  # out of the `$type: "date"` partial index (exactly as a nil ongoing_key
+  # stays out of its `$type: "string"` index), so the index holds only
+  # terminal workflows and the sweep can range-scan it. A workflow resumed out
+  # of a terminal state (it never is - terminal is terminal) or saved while
+  # non-terminal (paused, ready) clears any value here.
+  #
+  # @return [void]
+  def maintain_prunable_after
+    self.prunable_after = ongoing? ? nil : transitioned_at
   end
 
   # Points a signal's workflow association at this instance, so matcher

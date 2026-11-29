@@ -197,6 +197,72 @@ module GenevaDrive::DocumentLock
     result
   end
 
+  # Runs the insert of a brand-new workflow document (and its after_create
+  # chain - the first-step scheduling) inside a single document-lock
+  # transaction, so the workflow row and its first step execution commit
+  # together or not at all.
+  #
+  # Unlike {with_workflow_lock}, this takes no `$inc` lock first: the workflow
+  # document does not exist yet, so the insert itself is the lock-acquiring
+  # first write to it. The workflow id is registered in the reentrancy
+  # registry around the yield so the inner `with_lock` that
+  # schedule_first_step! opens joins this transaction (reload-and-yield)
+  # rather than trying to `$inc` a document the transaction has not committed.
+  #
+  # The deferred after-commit queue is handled exactly as in
+  # {with_workflow_lock}: reset per `with_transaction` attempt, flushed once
+  # after the outermost commit - so the first-step enqueue fires exactly once
+  # and never when the insert rolls back.
+  #
+  # @param workflow [GenevaDrive::MongoidWorkflow] the unsaved workflow (its
+  #   id is already assigned)
+  # @yield the insert (and its create callbacks)
+  # @return [Object] the block's return value
+  def with_new_workflow_lock(workflow)
+    key = workflow.id.to_s
+
+    # A lock transaction (ours or the caller's own Mongoid transaction) is
+    # already open on this thread: the insert is the first write to this new
+    # document, so it takes the document lock within that ambient transaction.
+    # Register the id so schedule_first_step!'s with_lock reduces to
+    # reload-and-yield; leave the deferred queue to whoever owns the ambient
+    # transaction (run_after_commit routes to it).
+    if any_lock_held? || ambient_transaction_open?(workflow)
+      held_locks[key] = true
+      begin
+        return yield
+      ensure
+        held_locks.delete(key)
+      end
+    end
+
+    # Outermost: open the transaction, insert inside it, flush deferrals on
+    # commit. No acquire_document_lock! - the insert is the lock-taking write.
+    result = nil
+    callbacks_to_flush = nil
+    begin
+      workflow.class.with_session do |session|
+        session.with_transaction do
+          # Reset on every retry attempt, mirroring with_workflow_lock: a
+          # rolled-back attempt must discard its deferred enqueues.
+          Thread.current[DEFERRED_KEY] = []
+          held_locks[key] = true
+          begin
+            result = yield
+          ensure
+            held_locks.delete(key)
+          end
+        end
+      end
+      callbacks_to_flush = Thread.current[DEFERRED_KEY]
+    ensure
+      Thread.current[DEFERRED_KEY] = nil
+    end
+
+    callbacks_to_flush&.each(&:call)
+    result
+  end
+
   # Whether the thread's ambient Mongoid session (if any) has a transaction
   # in progress - i.e. the caller wrapped us in their own transaction.
   #

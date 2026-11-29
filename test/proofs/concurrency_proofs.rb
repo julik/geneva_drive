@@ -27,6 +27,8 @@
 # - +acceptable_create_loser?(error)+ - whether a create! race loser failed
 #   in one of the two legal ways (validation or unique index)
 # - +ongoing_workflow_count_for(hero)+ / +total_workflow_count_for(hero)+
+# - +total_step_execution_count+ - every step execution row (the per-test
+#   purge keeps this scoped to the proof)
 # - +extra_rollback_state(workflow)+ - backend-specific fields that must also
 #   roll back in the crash proof (e.g. the Mongoid lock_version)
 # - +retryable_serialization_error?(error)+ - see the serialization proof
@@ -282,6 +284,45 @@ module ConcurrencyProofs
       "the deferred enqueue must be discarded with the rollback"
   end
 
+  # Proof obligation (f): workflow creation is atomic. The workflow row and
+  # its first step execution (scheduled by the after_create callback) must
+  # commit together. A crash after the workflow is inserted but before the
+  # first step is committed must roll the whole creation back - no workflow
+  # row left holding its ongoing_key with no execution and no job, which would
+  # otherwise wedge the unique ongoing index against every future create! for
+  # that hero. The ongoing slot must come out free, and the happy path must
+  # enqueue the first-step job exactly once after the single commit.
+  def test_a_crash_after_the_workflow_insert_but_before_the_first_step_rolls_the_whole_creation_back
+    hero = create_hero
+    boom = Class.new(StandardError)
+    enqueued_before = ActiveJob::Base.queue_adapter.enqueued_jobs.size
+
+    assert_raises(boom) do
+      with_first_step_raising(boom) do
+        race_workflow_class.create!(hero: hero)
+      end
+    end
+
+    # Full rollback: no workflow row, no step execution, no enqueued job.
+    assert_equal 0, total_workflow_count_for(hero),
+      "the workflow insert must have rolled back with the failed first step"
+    assert_equal 0, total_step_execution_count,
+      "no step execution may survive the rolled-back creation"
+    assert_equal enqueued_before, ActiveJob::Base.queue_adapter.enqueued_jobs.size,
+      "no first-step job may be enqueued when the creation rolled back"
+
+    # The ongoing slot is free: a fresh create! for the same hero succeeds,
+    # schedules its first step, and enqueues exactly one job on its commit.
+    workflow = race_workflow_class.create!(hero: hero)
+
+    assert_equal 1, ongoing_workflow_count_for(hero)
+    assert_equal 1, total_workflow_count_for(hero)
+    assert workflow.current_execution,
+      "the retried creation must have scheduled its first step"
+    assert_equal enqueued_before + 1, ActiveJob::Base.queue_adapter.enqueued_jobs.size,
+      "the successful creation must enqueue its first-step job exactly once, after the single commit"
+  end
+
   # Proof obligation (e): read-modify-write cycles under with_lock serialize.
   # Two threads each perform 100 increments of a metadata counter; if with_lock
   # ever let two read-modify-write cycles interleave, an increment would be
@@ -325,6 +366,26 @@ module ConcurrencyProofs
   end
 
   private
+
+  # Forces the first-step scheduling (the after_create callback shared by both
+  # backends) to raise for the duration of the block, so creation blows up
+  # after the workflow document is inserted but before its first step is
+  # committed - the crash window proof (f) exercises. Backend-agnostic:
+  # schedule_first_step! comes from GenevaDrive::WorkflowBehavior on both.
+  def with_first_step_raising(error_class)
+    race_workflow_class.class_eval do
+      alias_method :__proof_orig_schedule_first_step!, :schedule_first_step!
+      define_method(:schedule_first_step!) do
+        raise error_class, "crash after insert, before first-step commit"
+      end
+    end
+    yield
+  ensure
+    race_workflow_class.class_eval do
+      alias_method :schedule_first_step!, :__proof_orig_schedule_first_step!
+      remove_method :__proof_orig_schedule_first_step!
+    end
+  end
 
   # A stable, comparable image of every execution row of the workflow.
   def execution_fingerprints(workflow)

@@ -481,9 +481,13 @@ class HousekeepingJobTest < ActiveSupport::TestCase
     assert_equal 0.0, paused_ratio_for(SimpleWorkflow)
   end
 
-  test "denominator is total population, not ongoing-only" do
-    # Only finished/canceled workflows exist for this class - no paused, no ongoing.
-    # The ratio must still be reported as 0.0 (paused ÷ total), not skipped.
+  test "a class with only terminal workflows emits no gauges" do
+    # The Mongoid gauges count only the bounded non-terminal states
+    # (ready/performing/paused) so they never scan the finished/canceled
+    # history. A class whose workflows are all terminal therefore has no live
+    # population to report: it emits no state gauges and no paused_ratio. This
+    # is the one place the Mongoid backend diverges from ActiveRecord, where
+    # the SQL GROUP BY still counts terminal rows and reports a 0.0 ratio.
     finished = SimpleWorkflow.create!(hero: @user, allow_multiple: true)
     finished.transition_to!("finished")
 
@@ -492,7 +496,9 @@ class HousekeepingJobTest < ActiveSupport::TestCase
 
     GenevaDrive::HousekeepingJob.perform_now
 
-    assert_equal 0.0, paused_ratio_for(SimpleWorkflow)
+    assert_nil paused_ratio_for(SimpleWorkflow),
+      "a terminal-only class has no ongoing population to derive a ratio from"
+    assert_nil @recorder.gauges.find { |g| g[:tags][:workflow] == SimpleWorkflow.name }
   end
 
   test "processes all stuck in_progress executions in multiple batches" do

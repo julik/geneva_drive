@@ -142,6 +142,10 @@ class ActiveRecordConcurrencyProofsTest < ActiveSupport::TestCase
     GenevaDrive::Workflow.where(hero: hero).count
   end
 
+  def total_step_execution_count
+    GenevaDrive::StepExecution.count
+  end
+
   # SQLite has no row locks: under write contention it aborts one contender
   # with SQLITE_BUSY instead of blocking it. The aborted transaction wrote
   # nothing - no increment is lost, one is re-run - so retrying the whole

@@ -40,6 +40,11 @@ module Dummy
       # config/initializers/geneva_drive.rb is generator-produced and
       # gitignored - a fresh checkout does not have it.
       require "geneva_drive/mongoid"
+    else
+      # The Mongoid hero model cannot even be parsed without the mongoid gem
+      # loaded, and CI runs with eager_load on - keep Zeitwerk away from it
+      # in the ActiveRecord boot.
+      Rails.autoloaders.main.ignore(File.expand_path("../app/models/mongo_user.rb", __dir__))
     end
 
     # Configuration for the application, engines, and railties goes here.

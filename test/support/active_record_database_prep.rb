@@ -22,11 +22,15 @@ module GenevaDriveTestSupport
     # config/database.yml. Ask Rails for the path rather than rebuilding it here.
     schema_file = ActiveRecord::Tasks::DatabaseTasks.schema_dump_path(db_config)
 
-    # The generator is the single source of truth for migrations.
+    # The generator is the single source of truth for migrations. Force the
+    # ActiveRecord flavor explicitly: in dual mode the dummy loads Mongoid too,
+    # whose railtie sets Rails' default generator orm to :mongoid - without
+    # --orm=active_record the generator would write the Mongoid initializer and
+    # no migrations, leaving the AR tables this prep exists to create absent.
     if Dir.glob("#{dummy_root}/db/migrate/*geneva_drive*.rb").empty?
       puts "Generating GenevaDrive migrations..."
       Dir.chdir(dummy_root) do
-        system("bin/rails", "generate", "geneva_drive:install", "--skip") || abort("Failed to generate migrations")
+        system("bin/rails", "generate", "geneva_drive:install", "--orm=active_record", "--skip") || abort("Failed to generate migrations")
       end
     end
 

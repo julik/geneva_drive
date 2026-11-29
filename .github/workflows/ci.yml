@@ -16,7 +16,7 @@ jobs:
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version-file: .ruby-version
+          ruby-version: "3.4"  # latest 3.4.x prebuilt for the runner image; .ruby-version (3.4.4) has no build for ubuntu-26.04
           bundler-cache: true
 
       - name: Lint code for consistent style
@@ -67,7 +67,7 @@ jobs:
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version-file: .ruby-version
+          ruby-version: "3.4"  # latest 3.4.x prebuilt for the runner image; .ruby-version (3.4.4) has no build for ubuntu-26.04
           bundler-cache: true
 
       # One cell of the same script a local run uses, rather than a second

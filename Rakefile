@@ -50,6 +50,19 @@ namespace :test do
     ruby "-Itest", "bin/test", "test/mongoid"
   end
 
+  # Both backends active in one process: the regular ActiveRecord boot of the
+  # dummy app plus Mongoid, loaded lazily through the autoload. Needs the same
+  # MongoDB replica set as test:mongoid, plus whatever DATABASE_URL selects
+  # for the ActiveRecord side (SQLite by default):
+  #
+  #   bundle exec rake test:dual
+  desc "Run the dual-backend tests (ActiveRecord + Mongoid in one process; needs MongoDB)"
+  task :dual do
+    abort "Mongoid is not in this bundle" unless Gem.loaded_specs["mongoid"]
+    ENV["GENEVA_DRIVE_ORM"] = "dual"
+    ruby "-Itest", "bin/test", "test/dual_backend"
+  end
+
   # The concurrency proof pack: adversarial thread races against a live
   # database (see test/proofs/concurrency_proofs.rb). On the SQL side the
   # proofs need real committed transactions, so they are kept out of the

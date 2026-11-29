@@ -46,6 +46,13 @@ class GenevaDrive::HousekeepingJob < ActiveJob::Base
       stuck_scheduled_recovered: 0
     }
 
+    # The untagged gauge totals must be summed across every backend before
+    # being set once: gauge names are shared between backends (the per-class
+    # gauges disambiguate through their workflow tag), so per-backend emission
+    # of the totals would have the last backend overwrite the others.
+    state_totals = Hash.new(0)
+    waiting_totals = Hash.new(0)
+
     GenevaDrive.workflow_backends.each do |workflow_class|
       unless workflow_class.housekeeping_available?
         logger.info("Skipping housekeeping for #{workflow_class.name} - its storage is not available")
@@ -54,8 +61,15 @@ class GenevaDrive::HousekeepingJob < ActiveJob::Base
 
       cleanup_completed_workflows!(workflow_class, results)
       recover_stuck_step_executions!(workflow_class, results)
-      report_workflow_gauges!(workflow_class)
-      report_waiting_gauges!(workflow_class)
+      report_workflow_gauges!(workflow_class, state_totals)
+      report_waiting_gauges!(workflow_class, waiting_totals)
+    end
+
+    state_totals.each do |state, total|
+      Measurometer.set_gauge("geneva_drive.#{state}", total)
+    end
+    waiting_totals.each do |gauge_name, total|
+      Measurometer.set_gauge(gauge_name, total)
     end
 
     logger.info("Completed: #{results}")
@@ -66,9 +80,10 @@ class GenevaDrive::HousekeepingJob < ActiveJob::Base
 
   # Reports workflow count gauges to Measurometer.
   # For each state present in the workflows table (e.g. ready, paused,
-  # performing, finished, canceled), sets:
-  # - A total gauge `geneva_drive.<state>` without tags (summed across all classes)
-  # - Per-workflow-class gauges `geneva_drive.<state>` tagged with `workflow: ClassName`
+  # performing, finished, canceled):
+  # - Accumulates into +state_totals+ for the untagged `geneva_drive.<state>`
+  #   gauges that #perform sets once, summed across all classes and backends
+  # - Sets per-workflow-class gauges `geneva_drive.<state>` tagged with `workflow: ClassName`
   #
   # Additionally emits a normalized `geneva_drive.paused_ratio` gauge per
   # workflow class — a float in `0.0..1.0` equal to that class's `paused` count
@@ -77,14 +92,14 @@ class GenevaDrive::HousekeepingJob < ActiveJob::Base
   # 500,000 is noise). All gauges are derived from a single grouped query.
   #
   # @param workflow_class [Class] the backend's workflow model
+  # @param state_totals [Hash{String=>Integer}] cross-backend accumulator
   # @return [void]
-  def report_workflow_gauges!(workflow_class)
+  def report_workflow_gauges!(workflow_class, state_totals)
     counts = workflow_class.housekeeping_state_type_counts
 
-    counts.each_with_object(Hash.new(0)) { |((state, _type), count), totals| totals[state] += count }
-      .each do |state, total|
-        Measurometer.set_gauge("geneva_drive.#{state}", total)
-      end
+    counts.each do |(state, _type), count|
+      state_totals[state] += count
+    end
 
     counts.each do |(state, type), count|
       Measurometer.set_gauge("geneva_drive.#{state}", count, workflow: type)
@@ -116,31 +131,36 @@ class GenevaDrive::HousekeepingJob < ActiveJob::Base
   # - `geneva_drive.waiting_overdue` - parked longer than
   #   GenevaDrive.waiting_visibility_threshold, total and per class
   #
+  # The untagged totals go through +waiting_totals+ so #perform can set them
+  # once, summed across backends.
+  #
   # @param workflow_class [Class] the backend's workflow model
+  # @param waiting_totals [Hash{String=>Integer}] cross-backend accumulator
   # @return [void]
-  def report_waiting_gauges!(workflow_class)
+  def report_waiting_gauges!(workflow_class, waiting_totals)
     step_execution_class = workflow_class.step_execution_class
     return unless step_execution_class.signal_columns?
 
-    report_waiting_gauge!(workflow_class, "geneva_drive.waiting_step_executions", step_execution_class.waiting)
+    report_waiting_gauge!(workflow_class, "geneva_drive.waiting_step_executions", step_execution_class.waiting, waiting_totals)
 
     threshold = GenevaDrive.waiting_visibility_threshold
     return if threshold.blank?
 
     overdue = step_execution_class.waiting_overdue(threshold.ago)
-    report_waiting_gauge!(workflow_class, "geneva_drive.waiting_overdue", overdue)
+    report_waiting_gauge!(workflow_class, "geneva_drive.waiting_overdue", overdue, waiting_totals)
   end
 
-  # Sets one gauge per workflow class plus an untagged total for the scope.
+  # Sets one gauge per workflow class and accumulates the scope's total.
   #
   # @param workflow_class [Class] the backend's workflow model
   # @param gauge_name [String] the Measurometer gauge name
   # @param scope [Enumerable] a step execution scope
+  # @param waiting_totals [Hash{String=>Integer}] cross-backend accumulator
   # @return [void]
-  def report_waiting_gauge!(workflow_class, gauge_name, scope)
+  def report_waiting_gauge!(workflow_class, gauge_name, scope, waiting_totals)
     counts = workflow_class.step_execution_class.counts_by_workflow_type(scope)
 
-    Measurometer.set_gauge(gauge_name, counts.values.sum)
+    waiting_totals[gauge_name] += counts.values.sum
     counts.each do |type, count|
       Measurometer.set_gauge(gauge_name, count, workflow: type)
     end

@@ -1,15 +1,21 @@
 # frozen_string_literal: true
 
-# The opt-in entry point for the Mongoid (MongoDB) backend:
+# The entry point for the Mongoid (MongoDB) backend. Loads
+# {GenevaDrive::MongoidWorkflow}, {GenevaDrive::MongoidStepExecution} and
+# {GenevaDrive::MongoidSignal}, the document lock and the ActiveJob
+# BSON::ObjectId serializer.
+#
+# There is no need to require this file by hand: referencing any of the
+# backend's constants loads it through the `autoload` entries on the
+# GenevaDrive module. An explicit
 #
 #   # config/initializers/geneva_drive.rb
 #   require "geneva_drive/mongoid"
 #
-# Loads {GenevaDrive::MongoidWorkflow}, {GenevaDrive::MongoidStepExecution}
-# and {GenevaDrive::MongoidSignal}, the document lock, the ActiveJob
-# BSON::ObjectId serializer and {GenevaDrive.create_indexes!}. Nothing in
-# here is loaded unless this file is required, and the mongoid gem is a
-# soft dependency - add it to your Gemfile.
+# keeps working (and is idempotent). Every side effect in this file is
+# written to work whenever it runs - during app boot or lazily after the
+# app is fully initialized. The mongoid gem is a soft dependency - add it
+# to your Gemfile.
 #
 # A MongoDB **replica set** (single-node is fine) with majority write concern
 # is a hard requirement; never connect with `directConnection=true`.
@@ -47,30 +53,26 @@ class GenevaDrive::ObjectIdSerializer < ActiveJob::Serializers::ObjectSerializer
   end
 end
 
-module GenevaDrive
-  # Creates the MongoDB indexes for all GenevaDrive collections - the
-  # replacement for the SQL install migrations. Call from a deploy task
-  # (`rake geneva_drive:create_indexes`) or from test setup.
-  #
-  # @return [void]
-  def self.create_indexes!
-    [GenevaDrive::MongoidWorkflow, GenevaDrive::MongoidStepExecution, GenevaDrive::MongoidSignal].each(&:create_indexes)
-  end
-end
-
 # BSON::ObjectId values pass through ActiveJob serialization in resumable
 # step cursors and signal payloads; teach ActiveJob about them whenever it is
-# (or gets) loaded.
+# (or gets) loaded. When this file loads lazily - the constant gets referenced
+# after the app is up - active_job is long loaded and this registers right here.
 ActiveSupport.on_load(:active_job) do
   ActiveJob::Serializers.add_serializers(GenevaDrive::ObjectIdSerializer)
 end
 
-# Mongoid 9's railtie registers its own BSON::ObjectId serializer, which
+# Mongoid's railtie registers its own BSON::ObjectId serializer, which
 # serializes to a plain String - one-way, since a plain String is never
 # dispatched back through a deserializer. Ours round-trips (cursor values and
 # signal payloads must come back as ObjectIds), and ActiveJob's serializer
-# index is last-registered-wins per class, so make sure ours lands after
-# Mongoid's by re-registering once the app has finished booting.
+# index is last-registered-wins per class, so ours must land after Mongoid's.
+#
+# - Loaded after the app is initialized (lazy autoload): Mongoid's railtie
+#   hook already ran, and the immediate registration above landed after it.
+#   Nothing more to do.
+# - Loaded during boot (an initializer, or an eager-loaded constant
+#   reference): Mongoid's railtie hook may still be pending, so re-register
+#   once the app has finished booting.
 if defined?(Rails) && Rails.respond_to?(:application) && Rails.application && !Rails.application.initialized?
   Rails.application.config.after_initialize do
     ActiveSupport.on_load(:active_job) do
@@ -78,6 +80,10 @@ if defined?(Rails) && Rails.respond_to?(:application) && Rails.application && !R
     end
   end
 end
+
+# The two prepends below are pure module insertions: Module#prepend is a
+# no-op when the module is already in the ancestry, so they are safe at any
+# load moment and under repeated loads.
 
 # Install the removed-subclass fallback (see MongoidWorkflow::FactoryFallback).
 Mongoid::Factory.singleton_class.prepend(GenevaDrive::MongoidWorkflow::FactoryFallback)

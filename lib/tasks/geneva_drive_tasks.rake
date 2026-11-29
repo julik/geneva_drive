@@ -9,9 +9,8 @@ namespace :geneva_drive do
 
   desc "Create the MongoDB indexes for the GenevaDrive collections (Mongoid backend)"
   task create_indexes: :environment do
-    unless GenevaDrive.mongoid_backend_loaded?
-      abort 'The Mongoid backend is not loaded - add `require "geneva_drive/mongoid"` to an initializer first'
-    end
+    # Loads the Mongoid backend on first reference; raises an actionable
+    # LoadError when the mongoid gem is not in the bundle.
     GenevaDrive.create_indexes!
     puts "GenevaDrive indexes created"
   end

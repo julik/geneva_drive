@@ -1,10 +1,11 @@
 # frozen_string_literal: true
 
 <% if mongoid? -%>
-# Load the Mongoid (MongoDB) backend of GenevaDrive. Workflows subclass
-# GenevaDrive::MongoidWorkflow. Requires MongoDB running as a replica set
-# (single-node is fine) - create the indexes with
-# `bin/rails geneva_drive:create_indexes`.
+# This app uses the Mongoid (MongoDB) backend of GenevaDrive. Workflows
+# subclass GenevaDrive::MongoidWorkflow. Requires MongoDB running as a
+# replica set (single-node is fine) - create the indexes with
+# `bin/rails geneva_drive:create_indexes`. The require below is optional:
+# the backend also loads lazily when one of its constants is referenced.
 require "geneva_drive/mongoid"
 
 <% end -%>

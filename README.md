@@ -42,10 +42,14 @@ bin/rails generate geneva_drive:install --orm=mongoid
 bin/rails geneva_drive:create_indexes
 ```
 
-The generated initializer starts with `require "geneva_drive/mongoid"`, which
-loads the backend; your workflows then subclass `GenevaDrive::MongoidWorkflow`
-instead of `GenevaDrive::Workflow`, and everything else in this README applies
-unchanged. There are no migrations - the `geneva_drive:create_indexes` task
+Your workflows subclass `GenevaDrive::MongoidWorkflow` instead of
+`GenevaDrive::Workflow`, and everything else in this README applies unchanged.
+The backend loads itself the first time one of its constants is referenced
+(the generated initializer still carries a `require "geneva_drive/mongoid"`
+line as documentation, but it is optional). Both backends can run side by
+side in one app - `GenevaDrive::Workflow` subclasses on ActiveRecord and
+`GenevaDrive::MongoidWorkflow` subclasses on Mongoid, with jobs routed to the
+right one automatically. There are no migrations - the `geneva_drive:create_indexes` task
 creates the indexes that carry the uniqueness guarantees, and is idempotent, so
 run it on every deploy that updates GenevaDrive.
 

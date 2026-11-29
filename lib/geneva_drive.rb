@@ -63,6 +63,21 @@ module GenevaDrive
   autoload :MigrationHelpers, "geneva_drive/migration_helpers"
   autoload :TestHelpers, "geneva_drive/test_helpers"
 
+  # The Mongoid (MongoDB) backend. These all point at the one entry point,
+  # geneva_drive/mongoid, so referencing any of them loads the whole backend -
+  # including its load-time side effects (the ActiveJob ObjectId serializer,
+  # the Mongo::Session after-commit queue, the Mongoid::Factory fallback).
+  # The mongoid gem is a soft dependency: referencing these constants without
+  # it raises an actionable LoadError. `require "geneva_drive/mongoid"` keeps
+  # working and is equivalent - just no longer necessary.
+  autoload :MongoidWorkflow, "geneva_drive/mongoid"
+  autoload :MongoidStepExecution, "geneva_drive/mongoid"
+  autoload :MongoidSignal, "geneva_drive/mongoid"
+  autoload :DocumentLock, "geneva_drive/mongoid"
+  autoload :EnumField, "geneva_drive/mongoid"
+  autoload :MongoidMetadataAccessor, "geneva_drive/mongoid"
+  autoload :ObjectIdSerializer, "geneva_drive/mongoid"
+
   # Dispatchers
   autoload :ActiveJobDispatcher, "geneva_drive/dispatchers/active_job_dispatcher"
   autoload :SidekiqDispatcher, "geneva_drive/dispatchers/sidekiq_dispatcher"
@@ -252,7 +267,18 @@ module GenevaDrive
       @exit_requested = false
     end
 
-    # Whether the Mongoid backend has been loaded via `require "geneva_drive/mongoid"`.
+    # Creates the MongoDB indexes for all GenevaDrive collections - the
+    # replacement for the SQL install migrations. Call from a deploy task
+    # (`rake geneva_drive:create_indexes`) or from test setup. Referencing
+    # the model classes loads the Mongoid backend if it is not loaded yet.
+    #
+    # @return [void]
+    def create_indexes!
+      [GenevaDrive::MongoidWorkflow, GenevaDrive::MongoidStepExecution, GenevaDrive::MongoidSignal].each(&:create_indexes)
+    end
+
+    # Whether the Mongoid backend has been loaded - via
+    # `require "geneva_drive/mongoid"` or by referencing one of its constants.
     #
     # @return [Boolean]
     # @api private

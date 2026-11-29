@@ -1,15 +1,21 @@
 require_relative "boot"
 
-# The dummy app boots against one of the two persistence backends the gem
-# supports. GENEVA_DRIVE_ORM=mongoid (what `rake test:mongoid` sets) boots a
+# The dummy app boots against the persistence backends the gem supports.
+# GENEVA_DRIVE_ORM=mongoid (what `rake test:mongoid` sets) boots a
 # Mongoid-only app - deliberately without ActiveRecord, which is what a real
 # Mongoid app looks like and what keeps the "no ActiveRecord loaded" check
-# honest. The default is a regular ActiveRecord app.
-if ENV["GENEVA_DRIVE_ORM"] == "mongoid"
+# honest. GENEVA_DRIVE_ORM=dual (what `rake test:dual` sets) boots a regular
+# ActiveRecord app with Mongoid loaded alongside - both backends active in
+# one process. The default is a regular ActiveRecord app.
+case ENV["GENEVA_DRIVE_ORM"]
+when "mongoid"
   require "rails"
   require "active_model/railtie"
   require "active_job/railtie"
   require "action_controller/railtie"
+  require "mongoid"
+when "dual"
+  require "rails/all"
   require "mongoid"
 else
   require "rails/all"
@@ -31,15 +37,24 @@ module Dummy
     # Common ones are `templates`, `generators`, or `middleware`, for example.
     config.autoload_lib(ignore: %w[assets tasks])
 
-    if ENV["GENEVA_DRIVE_ORM"] == "mongoid"
+    case ENV["GENEVA_DRIVE_ORM"]
+    when "mongoid"
       # Mongoid configuration lives in config/mongoid.yml
       Mongoid.load!(File.expand_path("mongoid.yml", __dir__), Rails.env)
 
       # What a real Mongoid app puts in its initializer (the install
       # generator writes it there). It lives here in the dummy because
       # config/initializers/geneva_drive.rb is generator-produced and
-      # gitignored - a fresh checkout does not have it.
+      # gitignored - a fresh checkout does not have it. The require is
+      # optional (the backend autoloads on first constant reference), but
+      # the Mongoid suite deliberately exercises the explicit-require boot.
       require "geneva_drive/mongoid"
+    when "dual"
+      # Both backends in one app: ActiveRecord boots as usual, Mongoid gets
+      # its configuration here. Deliberately NO `require "geneva_drive/mongoid"`:
+      # the dual suite relies on the backend autoloading when
+      # GenevaDrive::MongoidWorkflow is first referenced.
+      Mongoid.load!(File.expand_path("mongoid.yml", __dir__), Rails.env)
     else
       # The Mongoid hero model cannot even be parsed without the mongoid gem
       # loaded, and CI runs with eager_load on - keep Zeitwerk away from it

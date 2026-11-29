@@ -15,10 +15,11 @@ Rails.application.configure do
   # loading is working properly before deploying your code.
   config.eager_load = ENV["CI"].present? && ENV["GENEVA_DRIVE_ORM"] != "mongoid"
 
-  if ENV["GENEVA_DRIVE_ORM"] == "mongoid"
-    # The Mongoid test helper drains enqueued jobs off the test adapter
-    # directly; eager loading stays off above because the dummy app also
-    # carries the ActiveRecord models, which must not load without it.
+  if %w[mongoid dual].include?(ENV["GENEVA_DRIVE_ORM"])
+    # The Mongoid and dual test helpers drain enqueued jobs off the test
+    # adapter directly; in the Mongoid-only boot eager loading also stays off
+    # above because the dummy app carries the ActiveRecord models, which must
+    # not load without ActiveRecord.
     config.active_job.queue_adapter = :test
   end
 

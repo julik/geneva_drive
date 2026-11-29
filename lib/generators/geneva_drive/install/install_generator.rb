@@ -142,7 +142,11 @@ module GenevaDrive
       # @return [String] "active_record" or "mongoid"
       def orm
         @orm ||= begin
-          requested = options[:orm].presence
+          # Rails injects the app-wide generator config as --orm, and it
+          # arrives as a Symbol (:active_record) - or as `false` in an app
+          # with no ORM railtie. Normalize to a String and let blank values
+          # fall through to auto-detection.
+          requested = options[:orm].presence&.to_s
           case requested
           when "active_record", "mongoid"
             requested

@@ -39,6 +39,19 @@ class InstallGeneratorOrmTest < Rails::Generators::TestCase
     assert_empty Dir.glob(File.join(destination_root, "db", "migrate", "*.rb"))
   end
 
+  test "accepts the Symbol value Rails injects from the app generator config" do
+    # `rails generate` merges config.generators into every generator that
+    # declares an orm option - as :active_record (a Symbol), not a String.
+    generator = GenevaDrive::Generators::InstallGenerator.new([], {orm: :active_record})
+    assert_equal "active_record", generator.send(:orm)
+  end
+
+  test "auto-detects when the app generator config carries orm: false" do
+    # An app with no ORM railtie configures generators with orm = false.
+    generator = GenevaDrive::Generators::InstallGenerator.new([], {orm: false})
+    assert_equal "active_record", generator.send(:orm)
+  end
+
   test "an unknown --orm is refused" do
     stderr = capture(:stderr) { run_generator ["--orm=cassandra"] }
 

@@ -1258,7 +1258,24 @@ end
 ```
 
 > [!IMPORTANT]
-> The `report:` option only controls `Rails.error.report`. The exception is still re-raised after the executor commits its state transitions — your background job framework (Sidekiq, SolidQueue, etc.) will see it. If your error tracker also hooks into the job framework's error handler, you may need to configure that separately.
+> The `report:` option only controls `Rails.error.report`. The exception is still re-raised after the executor commits its state transitions — your background job framework (Sidekiq, SolidQueue, etc.) will see it. If your error tracker also hooks directly into Active Job or Sidekiq, check `GenevaDrive.report_suppressed?(error)` in its filter callback so suppressed exceptions are not reported there either:
+>
+> ```ruby
+> # Honeybadger
+> Honeybadger.configure do |config|
+>   config.before_notify do |notice|
+>     notice.halt! if GenevaDrive.report_suppressed?(notice.exception)
+>   end
+> end
+>
+> # Sentry
+> Sentry.init do |config|
+>   config.before_send = lambda do |event, hint|
+>     return nil if GenevaDrive.report_suppressed?(hint[:exception])
+>     event
+>   end
+> end
+> ```
 
 ### Manual Exception Handling
 

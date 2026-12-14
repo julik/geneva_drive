@@ -244,6 +244,65 @@ module GenevaDrive
       @exit_requested = false
     end
 
+    # Returns true if the given exception had error reporting suppressed by a
+    # GenevaDrive exception policy (`report: :never`, or `report: :terminal_only`
+    # while the step is still being reattempted).
+    #
+    # GenevaDrive still re-raises handled step exceptions so the job framework
+    # sees them. Error trackers that hook directly into Active Job or Sidekiq
+    # (Honeybadger, Sentry, Bugsnag, etc.) can check this predicate in their
+    # before-notify / before-send hook to respect `report:`.
+    #
+    # @param error [Exception, nil] the exception to check
+    # @return [Boolean]
+    #
+    # @example Honeybadger
+    #   Honeybadger.configure do |config|
+    #     config.before_notify do |notice|
+    #       notice.halt! if GenevaDrive.report_suppressed?(notice.exception)
+    #     end
+    #   end
+    #
+    # @example Sentry
+    #   Sentry.init do |config|
+    #     config.before_send = lambda do |event, hint|
+    #       return nil if GenevaDrive.report_suppressed?(hint[:exception])
+    #       event
+    #     end
+    #   end
+    def report_suppressed?(error)
+      return false unless error.is_a?(Exception)
+
+      if error.frozen?
+        Thread.current[:geneva_drive_suppressed_exception].equal?(error)
+      else
+        error.instance_variable_get(:@__geneva_drive_report_suppressed) == true
+      end
+    end
+
+    # @param error [Exception]
+    # @return [void]
+    # @api private
+    def mark_report_suppressed!(error)
+      if error.frozen?
+        Thread.current[:geneva_drive_suppressed_exception] = error
+      else
+        error.instance_variable_set(:@__geneva_drive_report_suppressed, true)
+      end
+    end
+
+    # @param error [Exception]
+    # @return [void]
+    # @api private
+    def clear_report_suppressed!(error)
+      if Thread.current[:geneva_drive_suppressed_exception].equal?(error)
+        Thread.current[:geneva_drive_suppressed_exception] = nil
+      end
+      if !error.frozen? && error.instance_variable_defined?(:@__geneva_drive_report_suppressed)
+        error.remove_instance_variable(:@__geneva_drive_report_suppressed)
+      end
+    end
+
     # Returns true if job enqueueing should be deferred to after transaction commit.
     #
     # @return [Boolean]

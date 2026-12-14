@@ -67,6 +67,7 @@ class GenevaDrive::Executor
     @workflow = step_execution.workflow
     @interruptible = interruptible
     @max_iterations_override = max_iterations
+    Thread.current[:geneva_drive_suppressed_exception] = nil
 
     # Build the full logger chain (base -> workflow -> step tags) and inject
     # it so step code calling `logger` gets the fully-tagged step execution
@@ -713,10 +714,15 @@ class GenevaDrive::Executor
   def report_exception(error, result)
     case result[:report]
     when :never
+      GenevaDrive.mark_report_suppressed!(error)
       return
     when :terminal_only
-      return unless result[:terminal]
+      unless result[:terminal]
+        GenevaDrive.mark_report_suppressed!(error)
+        return
+      end
     end
+    GenevaDrive.clear_report_suppressed!(error)
     Rails.error.report(error)
   end
 

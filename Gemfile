@@ -26,7 +26,7 @@ gem "sqlite3"
 
 # Minitest 5.26 dropped minitest/mock, which the test suite uses for stubbing.
 # The appraisal gemfiles carry the same pin.
-gem "minitest", "< 5.26"
+gem "minitest", "< 6.2"
 
 # Multi-version testing
 gem "appraisal"
